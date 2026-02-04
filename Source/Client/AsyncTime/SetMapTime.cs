@@ -23,13 +23,14 @@ namespace Multiplayer.Client
             yield return AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceUpdate));
             yield return AccessTools.Method(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutUpdate));
             yield return AccessTools.Method(typeof(SoundRoot), nameof(SoundRoot.Update));
-            yield return AccessTools.Method(typeof(FloatMenuMakerMap), nameof(FloatMenuMakerMap.ChoicesAtFor));
+            yield return AccessTools.Method(typeof(FloatMenuMakerMap), nameof(FloatMenuMakerMap.GetOptions));
+            yield return AccessTools.Method(typeof(Hediff), nameof(Hediff.GetTooltip));
         }
 
         [HarmonyPriority(MpPriority.MpFirst)]
         internal static void Prefix(ref TimeSnapshot? __state)
         {
-            if (Multiplayer.Client == null || WorldRendererUtility.WorldRenderedNow || Find.CurrentMap == null) return;
+            if (Multiplayer.Client == null || WorldRendererUtility.WorldSelected || Find.CurrentMap == null) return;
             __state = TimeSnapshot.GetAndSetFromMap(Find.CurrentMap);
         }
 
@@ -163,17 +164,55 @@ namespace Multiplayer.Client
         }
     }
 
+    // Patch to remove endless (every tick!) condition duplicates from the condition causers
+    [HarmonyPatch(typeof(CompCauseGameCondition), nameof(CompCauseGameCondition.GetConditionInstance))]
+    public static class Patch_CompCauseGameCondition_GetConditionInstance
+    {
+        public static void Postfix(Map map, CompCauseGameCondition __instance, ref GameCondition __result)
+        {
+            // Sanity and MP checks. We only checking for conditions that are able to stack
+            if (Multiplayer.Client == null
+                    || __instance.Props.preventConditionStacking
+                    || __result != null
+                    || map == null)
+                return;
+
+            // Look for an existing active condition on this map that matches both def and causer
+            var active = map.GameConditionManager.ActiveConditions
+                .FirstOrDefault(c =>
+                    c.def == __instance.Props.conditionDef &&
+                    c.conditionCauser == __instance.parent);
+
+            if (active != null)
+                __result = active;
+        }
+    }
+
+    [HarmonyPatch(typeof(CompCauseGameCondition), nameof(CompCauseGameCondition.EnforceConditionOn))]
+    static class MapConditionCauserMapTime
+    {
+        static void Prefix(Map map, ref TimeSnapshot? __state)
+        {
+            if (Multiplayer.Client == null) return;
+            __state = TimeSnapshot.GetAndSetFromMap(map);
+        }
+
+        static void Finalizer(TimeSnapshot? __state) => __state?.Set();
+    }
+
     public struct TimeSnapshot
     {
         public int ticks;
         public TimeSpeed speed;
         public TimeSlower slower;
+        public int gameStartAbsTick;
 
         public void Set()
         {
             Find.TickManager.ticksGameInt = ticks;
             Find.TickManager.slower = slower;
             Find.TickManager.curTimeSpeed = speed;
+            Find.TickManager.gameStartAbsTick = gameStartAbsTick;
         }
 
         public static TimeSnapshot Current()
@@ -182,7 +221,8 @@ namespace Multiplayer.Client
             {
                 ticks = Find.TickManager.ticksGameInt,
                 speed = Find.TickManager.curTimeSpeed,
-                slower = Find.TickManager.slower
+                slower = Find.TickManager.slower,
+                gameStartAbsTick = Find.TickManager.gameStartAbsTick
             };
         }
 
@@ -198,6 +238,7 @@ namespace Multiplayer.Client
             tickManager.ticksGameInt = mapComp.mapTicks;
             tickManager.slower = mapComp.slower;
             tickManager.CurTimeSpeed = mapComp.DesiredTimeSpeed;
+            tickManager.gameStartAbsTick = mapComp.GameStartAbsTick;
 
             return prev;
         }

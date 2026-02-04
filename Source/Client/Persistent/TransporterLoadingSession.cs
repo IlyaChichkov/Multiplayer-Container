@@ -12,18 +12,29 @@ namespace Multiplayer.Client
 
         public Map map;
 
+        public Faction faction;
+
         public List<CompTransporter> transporters;
         public List<ThingWithComps> pods;
         public List<TransferableOneWay> transferables;
 
         public bool uiDirty;
 
+        public override bool IsSessionValid => map != null && faction != null;
+
+        // Used when saving and loading
         public TransporterLoading(Map map) : base(map)
         {
             this.map = map;
         }
 
-        public TransporterLoading(Map map, List<CompTransporter> transporters) : this(map)
+        public TransporterLoading(Faction faction, Map map) : base(map)
+        {
+            this.map = map;
+            this.faction = faction;
+        }
+
+        public TransporterLoading(Faction faction, Map map, List<CompTransporter> transporters) : this(faction, map)
         {
             this.transporters = transporters;
             pods = transporters.Select(t => t.parent).ToList();
@@ -92,6 +103,7 @@ namespace Multiplayer.Client
         {
             base.ExposeData();
 
+            Scribe_References.Look(ref faction, "faction");
             Scribe_Collections.Look(ref transferables, "transferables", LookMode.Deep);
             Scribe_Collections.Look(ref pods, "transporters", LookMode.Reference);
 

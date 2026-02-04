@@ -1,4 +1,6 @@
 ﻿using System.Linq;
+using Multiplayer.Common.Networking.Packet;
+using Verse;
 
 namespace Multiplayer.Common
 {
@@ -12,7 +14,7 @@ namespace Multiplayer.Common
             private set
             {
                 frozen = value;
-                Server.SendToPlaying(Packets.Server_Freeze, new object[] { frozen, Server.gameTimer });
+                Server.SendToPlaying(new ServerFreezePacket(frozen, Server.gameTimer));
             }
         }
 
@@ -23,7 +25,7 @@ namespace Multiplayer.Common
             Server = server;
         }
 
-        private const int MaxFreezeWaitTime = 60 * 10; // 10 seconds
+        private const int MaxFreezeWaitTime = GenTicks.TicksPerRealSecond * 10; // 10 seconds
 
         public void Tick()
         {

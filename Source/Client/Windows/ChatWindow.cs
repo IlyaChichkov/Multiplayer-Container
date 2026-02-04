@@ -1,12 +1,14 @@
-using LiteNetLib;
-using Multiplayer.Common;
-using RimWorld;
-using Steamworks;
 using System;
 using System.Collections.Generic;
 using System.Text;
+using LiteNetLib;
 using Multiplayer.Client.Factions;
+using Multiplayer.Client.Networking;
 using Multiplayer.Client.Util;
+using Multiplayer.Common;
+using Multiplayer.Common.Networking.Packet;
+using RimWorld;
+using Steamworks;
 using UnityEngine;
 using Verse;
 
@@ -153,7 +155,7 @@ namespace Multiplayer.Client
                 SteamFriends.GetFriendPersonaName,
                 ref inRect,
                 ref steamScroll,
-                AcceptSteamPlayer,
+                SteamIntegration.AcceptPlayerJoinRequest,
                 true,
                 "MpSteamAcceptDesc".Translate()
             );
@@ -171,14 +173,6 @@ namespace Multiplayer.Client
                     //new FloatMenuOption("MpSeeModList".Translate(), () => DefMismatchWindow.ShowModList(Multiplayer.session.mods))
                 }));
             }
-        }
-
-        private void AcceptSteamPlayer(CSteamID id)
-        {
-            SteamNetworking.AcceptP2PSessionWithUser(id);
-            Multiplayer.session.pendingSteam.Remove(id);
-
-            Messages.Message("MpSteamAccepted".Translate(), MessageTypeDefOf.PositiveEvent, false);
         }
 
         private Color GetColor(PlayerStatus status)
@@ -361,7 +355,7 @@ namespace Multiplayer.Client
             else if (Multiplayer.Client == null)
                 Multiplayer.session.AddMsg(Multiplayer.username + ": " + currentMsg);
             else
-                Multiplayer.Client.Send(Packets.Client_Chat, currentMsg);
+                Multiplayer.Client.Send(ClientChatPacket.Create(currentMsg));
 
             currentMsg = "";
         }
@@ -384,17 +378,16 @@ namespace Multiplayer.Client
                 text.AppendLine();
             }
 
-            var netClient = Multiplayer.session.netClient;
-            if (netClient != null)
-                LogNetData("Client", netClient.Statistics);
+            if (Multiplayer.Client is ClientLiteNetConnection conn)
+                LogNetData("Client", conn.peer.Statistics);
 
             if (Multiplayer.LocalServer != null)
             {
-                if (Multiplayer.LocalServer.liteNet.lanManager != null)
-                    LogNetData("Lan Server", Multiplayer.LocalServer.liteNet.lanManager.Statistics);
-
-                //if (Multiplayer.LocalServer.net.netManager != null)
-                //    LogNetData("Net Server", Multiplayer.LocalServer.net.netManager.Statistics);
+                foreach (var man in Multiplayer.LocalServer.netManagers)
+                {
+                    text.AppendLine(man.GetDiagnosticsName());
+                    text.AppendLine(man.GetDiagnosticsInfo() ?? "<no info>");
+                }
 
                 // todo thread problems?
                 // foreach (var p in Multiplayer.LocalServer.players.ToList())

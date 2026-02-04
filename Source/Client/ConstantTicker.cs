@@ -1,6 +1,8 @@
+using System;
 using HarmonyLib;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Common;
+using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using Verse;
 
@@ -40,8 +42,8 @@ namespace Multiplayer.Client
             }
         }
 
-        private const float TicksPerMinute = 60 * 60;
-        private const float TicksPerIngameDay = 2500 * 24;
+        private const float TicksPerMinute = GenTicks.TicksPerRealSecond * 60;
+        private const float TicksPerIngameDay = GenDate.TicksPerDay;
 
         private static void TickAutosave()
         {
@@ -74,16 +76,24 @@ namespace Multiplayer.Client
 
         private static void TickSyncCoordinator()
         {
-            var sync = Multiplayer.game.sync;
-            if (sync.ShouldCollect && TickPatch.Timer % 30 == 0 && sync.currentOpinion != null)
+            if (TickPatch.Timer % 30 == 0)
             {
-                sync.currentOpinion.roundMode = RoundMode.GetCurrentRoundMode();
+                var sync = Multiplayer.game.sync;
+                var opinion = sync.FinishLocalOpinion();
+                if (opinion == null) return;
 
-                if (!TickPatch.Simulating && (Multiplayer.LocalServer != null || Multiplayer.arbiterInstance))
-                    Multiplayer.Client.SendFragmented(Packets.Client_SyncInfo, sync.currentOpinion.Serialize());
+                try
+                {
+                    if (!TickPatch.Simulating && (Multiplayer.LocalServer != null || Multiplayer.arbiterInstance))
+                        Multiplayer.Client.SendFragmented(
+                            new ClientSyncInfoPacket { SyncOpinion = opinion.ToNet() }.Serialize());
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"Failed to send client sync info packet {e}");
+                }
 
-                sync.AddClientOpinionAndCheckDesync(sync.currentOpinion);
-                sync.currentOpinion = null;
+                sync.AddClientOpinionAndCheckDesync(opinion);
             }
         }
 
@@ -92,7 +102,7 @@ namespace Multiplayer.Client
         {
             if (ShipCountdown.timeLeft > 0f)
             {
-                ShipCountdown.timeLeft -= 1 / 60f;
+                ShipCountdown.timeLeft -= 1f / GenTicks.TicksPerRealSecond;
 
                 if (ShipCountdown.timeLeft <= 0f)
                     ShipCountdown.CountdownEnded();

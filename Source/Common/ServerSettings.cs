@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Net;
+using Multiplayer.Common.Util;
 
 namespace Multiplayer.Common
 {
@@ -29,6 +31,21 @@ namespace Multiplayer.Common
         public bool pauseOnDesync = true;
         public TimeControl timeControl;
 
+        public string? TryParseEndpoints(out IPEndPoint[] endpoints)
+        {
+            var split = directAddress.Split(MultiplayerServer.EndpointSeparator);
+            endpoints = new IPEndPoint[split.Length];
+            for (var i = 0; i < split.Length; i++)
+            {
+                var endpoint = split[i];
+                if (Endpoints.TryParse(endpoint, MultiplayerServer.DefaultPort, out var parsed))
+                    endpoints[i] = parsed;
+                else return endpoint;
+            }
+
+            return null;
+        }
+
         public void ExposeData()
         {
             // Remember to mirror the default values
@@ -40,8 +57,8 @@ namespace Multiplayer.Common
             ScribeLike.Look(ref steam, "steam");
             ScribeLike.Look(ref direct, "direct");
             ScribeLike.Look(ref lan, "lan", true);
-            ScribeLike.Look(ref debugMode, "asyncTime");
-            ScribeLike.Look(ref debugMode, "multifaction");
+            ScribeLike.Look(ref asyncTime, "asyncTime");
+            ScribeLike.Look(ref multifaction, "multifaction");
             ScribeLike.Look(ref debugMode, "debugMode");
             ScribeLike.Look(ref desyncTraces, "desyncTraces", true);
             ScribeLike.Look(ref syncConfigs, "syncConfigs", true);

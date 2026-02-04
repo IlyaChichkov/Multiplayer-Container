@@ -57,10 +57,9 @@ namespace Multiplayer.Client.Persistent
         static bool Prefix(Window window)
         {
             if (Multiplayer.Client != null
-                && window.GetType() == typeof(Dialog_BeginRitual) // Doesn't let RitualBeginProxy through
+                && window is Dialog_BeginRitual tempDialog and not RitualBeginProxy // Let any ritual through, but not MP proxy
                 && (Multiplayer.ExecutingCmds || Multiplayer.Ticking))
             {
-                var tempDialog = (Dialog_BeginRitual)window;
                 tempDialog.PostOpen(); // Completes initialization
 
                 var comp = tempDialog.map.MpComp();
@@ -90,6 +89,18 @@ namespace Multiplayer.Client.Persistent
                         assignments = MpUtil.ShallowCopy(tempDialog.assignments, new MpRitualAssignments())
                     };
 
+                    if (tempDialog is Dialog_BeginGravshipLaunch gravshipLaunch)
+                    {
+                        data.isGravshipRitual = true;
+                        data.forceVisitorsToLeave = gravshipLaunch.forceVisitorsToLeave;
+                        data.boardColonyAnimals = gravshipLaunch.boardColonyAnimals;
+                        data.boardColonyMechs = gravshipLaunch.boardColonyMechs;
+                    }
+                    else
+                    {
+                        data.isGravshipRitual = false;
+                    }
+
                     session = comp.CreateRitualSession(data);
                 }
 
@@ -107,7 +118,7 @@ namespace Multiplayer.Client.Persistent
     [HarmonyPatch]
     static class DontClearDialogBeginRitualCache
     {
-        private static MethodInfo listClear = AccessTools.Method(typeof(List<Precept_Role>), "Clear");
+        private static MethodInfo listClear = AccessTools.Method(typeof(List<Precept_Role>), nameof(List<Precept_Role>.Clear));
 
         static IEnumerable<MethodBase> TargetMethods()
         {
@@ -121,7 +132,7 @@ namespace Multiplayer.Client.Persistent
 
             foreach (var inst in list)
             {
-                if (inst.operand == listClear)
+                if (inst.operand as MethodInfo == listClear)
                 {
                     yield return new CodeInstruction(OpCodes.Call,
                         AccessTools.Method(typeof(DontClearDialogBeginRitualCache), nameof(ShouldCancelCacheClear)));

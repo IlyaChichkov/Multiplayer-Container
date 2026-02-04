@@ -1,16 +1,20 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
-
 using HarmonyLib;
 using LudeonTK;
+using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Util;
+using Multiplayer.Client.Windows;
 using RimWorld;
 using RimWorld.Planet;
+using Steamworks;
 using UnityEngine;
 using Verse;
 using Debug = UnityEngine.Debug;
@@ -19,7 +23,9 @@ namespace Multiplayer.Client
 {
     static class MpDebugActions
     {
-        const string MultiplayerCategory = "Multiplayer";
+        public const string MultiplayerCategory = "Multiplayer";
+        // Actions in this category are not synced and only happen on the client.
+        public const string MultiplayerLocalCategory = "Multiplayer local";
 
         [DebugAction(MultiplayerCategory, actionType = DebugActionType.ToolWorld, allowedGameStates = AllowedGameStates.PlayingOnWorld)]
         public static void SpawnCaravans()
@@ -65,7 +71,7 @@ namespace Multiplayer.Client
                 {
                     Pawn item = PawnGenerator.GeneratePawn(
                         DefDatabase<PawnKindDef>.AllDefs
-                            .Where((PawnKindDef d) => d.RaceProps.Animal && d.RaceProps.wildness < 1f).RandomElement(),
+                            .Where((PawnKindDef d) => d.RaceProps.Animal && d.race.GetStatValueAbstract(StatDefOf.Wildness) < 1f).RandomElement(),
                         Faction.OfPlayer);
                     list.Add(item);
                 }
@@ -130,6 +136,47 @@ namespace Multiplayer.Client
             Game game = Current.Game;
             byte[] data = ScribeUtil.WriteExposable(game, "game", true);
             File.WriteAllBytes($"game_{Multiplayer.username}.xml", data);
+        }
+
+        [DebugAction(MultiplayerLocalCategory, name = "Trigger desync", allowedGameStates = AllowedGameStates.Playing)]
+        public static void TriggerDesync()
+        {
+            var logItem = StackTraceLogItemRaw.GetFromPool();
+            var trace = logItem.raw;
+            int hash = 0;
+            int depth = DeferredStackTracingImpl.TraceImpl(trace, ref hash);
+
+            Multiplayer.game.asyncWorldTimeComp.randState++;
+            Multiplayer.game.sync.TryAddStackTraceForDesyncLogRaw(logItem, depth, hash);
+        }
+
+        [DebugAction(MultiplayerLocalCategory, name = "Show desync window", allowedGameStates = AllowedGameStates.Playing)]
+        public static void ShowDesync()
+        {
+            Find.WindowStack.Add(new DesyncedWindow(
+                "Debug action",
+                new SaveableDesyncInfo(Multiplayer.game.sync, new ClientSyncOpinion(0), new ClientSyncOpinion(0), 0, true)
+            ));
+        }
+
+        [DebugAction(MultiplayerLocalCategory, name = "Show stack traces", allowedGameStates = AllowedGameStates.Playing)]
+        public static void ShowStackTraces()
+        {
+            var syncCoordinator = Multiplayer.game.sync;
+            var opinions = syncCoordinator.knownClientOpinions;
+            if (opinions.Count == 0)
+            {
+                Log.Message("No opinions available");
+                return;
+            }
+            var stackTrace = opinions[0].GetFormattedStackTracesForRange(-1);
+            Log.Message($"Current opinion stack trace: \n{stackTrace}");
+        }
+
+        [DebugAction(MultiplayerCategory, name = "Show pending player", allowedGameStates = AllowedGameStates.Playing)]
+        public static void ShowPendingPlayer()
+        {
+            PendingPlayerWindow.EnqueueJoinRequest(SteamUser.GetSteamID(), (_, _) => { });
         }
 
         [DebugAction(MultiplayerCategory, "Dump Sync Types", allowedGameStates = AllowedGameStates.Entry)]
@@ -230,6 +277,20 @@ namespace Multiplayer.Client
             Debug.Log(__originalMethod.FullDescription());
         }
 
+        [DebugAction(MultiplayerLocalCategory, "Dump addr info table", allowedGameStates = /* all */ AllowedGameStates.Invalid)]
+        public static void DumpAddrInfoTable()
+        {
+            Log.Message($"Dumping address info table {DeferredStackTracingImpl.hashTable.Entries}");
+            foreach (var addrInfo in DeferredStackTracingImpl.hashTable)
+            {
+                if (addrInfo.nameHash == 0) continue;
+                var normalized = $"`{Native.MethodNameNormalizedFromAddr(addrInfo.addr, true)}`";
+                var normal = Native.MethodNameFromAddr(addrInfo.addr, true);
+                var hash = addrInfo.nameHash;
+                Log.Message($"NORM: {normalized,-130} H:{hash,14} R:`{normal}`");
+            }
+        }
+
 #if DEBUG
 
         [DebugOutput]
@@ -307,7 +368,7 @@ namespace Multiplayer.Client
             object FieldValue(FieldInfo field)
             {
                 var value = field.GetValue(null);
-                if (value is System.Collections.ICollection col)
+                if (value is ICollection col)
                     return col.Count;
                 if (field.Name.ToLowerInvariant().Contains("path") && value is string path && (path.Contains("/") || path.Contains("\\")))
                     return "[x]";
@@ -352,7 +413,7 @@ namespace Multiplayer.Client
                 toHash.Add(Encoding.UTF8.GetBytes(ins.opcode.Name + ins.operand));
             }
 
-            using (var sha256 = System.Security.Cryptography.SHA256.Create()) {
+            using (var sha256 = SHA256.Create()) {
                 return Convert.ToBase64String(sha256.ComputeHash(toHash.ToArray()));
             }
         }

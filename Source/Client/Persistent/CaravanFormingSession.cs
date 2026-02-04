@@ -1,8 +1,8 @@
+using System;
+using System.Collections.Generic;
 using Multiplayer.API;
 using RimWorld;
 using RimWorld.Planet;
-using System;
-using System.Collections.Generic;
 using Verse;
 
 namespace Multiplayer.Client
@@ -11,11 +11,13 @@ namespace Multiplayer.Client
     {
         public Map map;
 
+        public Faction faction;
+
         public bool reform;
         public Action onClosed;
         public bool mapAboutToBeRemoved;
-        public int startingTile = -1;
-        public int destinationTile = -1;
+        public PlanetTile startingTile = -1;
+        public PlanetTile destinationTile = -1;
         public List<TransferableOneWay> transferables;
         public bool autoSelectTravelSupplies;
         public IntVec3? meetingSpot;
@@ -24,12 +26,21 @@ namespace Multiplayer.Client
 
         public override Map Map => map;
 
-        public CaravanFormingSession(Map map) : base(map)
+        public override bool IsSessionValid => map != null && faction != null;
+
+        // Used when saving and loading
+        private CaravanFormingSession(Map map) : base(map)
         {
             this.map = map;
         }
 
-        public CaravanFormingSession(Map map, bool reform, Action onClosed, bool mapAboutToBeRemoved, IntVec3? meetingSpot = null) : this(map)
+        public CaravanFormingSession(Faction faction, Map map) : base(map)
+        {
+            this.map = map;
+            this.faction = faction;
+        }
+
+        public CaravanFormingSession(Faction faction, Map map, bool reform, Action onClosed, bool mapAboutToBeRemoved, IntVec3? meetingSpot = null) : this(faction, map)
         {
             this.reform = reform;
             this.onClosed = onClosed;
@@ -95,7 +106,7 @@ namespace Multiplayer.Client
         }
 
         [SyncMethod]
-        public void ChooseRoute(int destination)
+        public void ChooseRoute(PlanetTile destination)
         {
             var dialog = PrepareDummyDialog();
             dialog.Notify_ChoseRoute(destination);
@@ -162,6 +173,7 @@ namespace Multiplayer.Client
         {
             base.ExposeData();
 
+            Scribe_References.Look(ref faction, "faction");
             Scribe_Values.Look(ref reform, "reform");
             Scribe_Values.Look(ref onClosed, "onClosed");
             Scribe_Values.Look(ref mapAboutToBeRemoved, "mapAboutToBeRemoved");

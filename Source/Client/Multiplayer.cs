@@ -3,18 +3,17 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
-
+using Multiplayer.Client.AsyncTime;
+using Multiplayer.Client.Comp;
+using Multiplayer.Client.Patches;
+using Multiplayer.Client.Util;
+using Multiplayer.Common;
 using RimWorld;
 using UnityEngine;
 using Verse;
-
-using Multiplayer.Common;
-using System.Runtime.CompilerServices;
-using System.Threading;
-using Multiplayer.Client.AsyncTime;
-using Multiplayer.Client.Comp;
-using Multiplayer.Client.Util;
 
 namespace Multiplayer.Client
 {
@@ -43,13 +42,15 @@ namespace Multiplayer.Client
         public static MultiplayerGameComp GameComp => game.gameComp;
         public static MultiplayerWorldComp WorldComp => game.worldComp;
         public static AsyncWorldTimeComp AsyncWorldTime => game.asyncWorldTimeComp;
+        public static ThingsById ThingsById => game.thingsById;
 
         public static bool ShowDevInfo => Prefs.DevMode && settings.showDevInfo;
         public static bool GhostMode => session is { ghostModeCheckbox: true };
 
         public static Faction RealPlayerFaction => Client != null ? game.RealPlayerFaction : Faction.OfPlayer;
 
-        public static bool ExecutingCmds => AsyncWorldTimeComp.executingCmdWorld || AsyncTimeComp.executingCmdMap != null;
+        public static bool ExecutingCmds => TickPatch.currentExecutingCmdType != null;
+        public static bool ExecutingCmdDebugTool => TickPatch.currentExecutingCmdType == CommandType.DebugTools;
         public static bool Ticking => AsyncWorldTimeComp.tickingWorld || AsyncTimeComp.tickingMap != null || ConstantTicker.ticking;
         public static Map MapContext => AsyncTimeComp.tickingMap ?? AsyncTimeComp.executingCmdMap;
 
@@ -65,6 +66,7 @@ namespace Multiplayer.Client
 
         public static string ReplaysDir => GenFilePaths.FolderUnderSaveData("MpReplays");
         public static string DesyncsDir => GenFilePaths.FolderUnderSaveData("MpDesyncs");
+        public static string LogsDir => GenFilePaths.FolderUnderSaveData("MpLogs");
 
         public static Stopwatch clock = Stopwatch.StartNew();
 
@@ -75,8 +77,11 @@ namespace Multiplayer.Client
         public static string restartConnect;
         public static bool restartConfigs;
 
-        public static void InitMultiplayer()
+        public static ModContentPack modContentPack;
+
+        public static void InitMultiplayer(ModContentPack content)
         {
+            modContentPack = content;
             Native.EarlyInit(
                 Application.platform switch
                 {
@@ -126,6 +131,7 @@ namespace Multiplayer.Client
             });
 
             MultiplayerData.modCtorRoundMode = RoundMode.GetCurrentRoundMode();
+            VersionChecker.Init();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -147,7 +153,7 @@ namespace Multiplayer.Client
                 if (mod.assemblies.loadedAssemblies.NullOrEmpty())
                     continue;
 
-                if (mod.Name == "Multiplayer")
+                if (mod == modContentPack)
                     continue;
 
                 // Test if mod is using multiplayer api
@@ -210,6 +216,7 @@ namespace Multiplayer.Client
             game = null;
 
             TickPatch.Reset();
+            VTRSync.Reset();
 
             Find.WindowStack?.WindowOfType<ServerBrowser>()?.Cleanup(true);
             SyncFieldUtil.ClearAllBufferedChanges();

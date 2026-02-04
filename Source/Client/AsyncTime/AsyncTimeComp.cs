@@ -1,15 +1,15 @@
-using HarmonyLib;
-using Multiplayer.Common;
-using RimWorld;
-using RimWorld.Planet;
 using System;
 using System.Collections.Generic;
-using Verse;
+using HarmonyLib;
 using Multiplayer.Client.Comp;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
+using Multiplayer.Common;
+using RimWorld;
+using RimWorld.Planet;
+using Verse;
 
 namespace Multiplayer.Client
 {
@@ -65,8 +65,22 @@ namespace Multiplayer.Client
 
         public int TickableId => map.uniqueID;
 
+        public int GameStartAbsTick
+        {
+            get
+            {
+                if (gameStartAbsTickMap == 0)
+                {
+                    gameStartAbsTickMap = Find.TickManager?.gameStartAbsTick ?? 0;
+                }
+
+                return gameStartAbsTickMap;
+            }
+        }
+
         public Map map;
         public int mapTicks;
+        private int gameStartAbsTickMap;
         private TimeSpeed timeSpeedInt;
         public bool forcedNormalSpeed;
         public int eventCount;
@@ -80,13 +94,21 @@ namespace Multiplayer.Client
         public TickList tickListLong = new(TickerType.Long);
 
         // Shared random state for ticking and commands
-        public ulong randState = 1;
+        public ulong randState;
 
         public Queue<ScheduledCommand> cmds = new();
 
-        public AsyncTimeComp(Map map)
+        public int CurrentPlayerCount { get; private set; }
+        public int VTR => CurrentPlayerCount > 0 ? VTRSync.MinimumVtr : VTRSync.MaximumVtr;
+
+        public AsyncTimeComp(Map map, int gameStartAbsTick = 0)
         {
             this.map = map;
+            this.gameStartAbsTickMap = gameStartAbsTick;
+
+            // Use the world's constant rand seed and map tile ID as our initial randState.
+            // Only fill the seed part, leave the iterations out.
+            randState = (uint)Gen.HashCombineInt(map.uniqueID, Find.World.ConstantRandSeed);
         }
 
         public void Tick()
@@ -198,6 +220,8 @@ namespace Multiplayer.Client
             Scribe_Values.Look(ref mapTicks, "mapTicks");
             Scribe_Values.Look(ref timeSpeedInt, "timeSpeed");
 
+            Scribe_Values.Look(ref gameStartAbsTickMap, "gameStartAbsTickMap");
+
             Scribe_Deep.Look(ref storyteller, "storyteller");
 
             Scribe_Deep.Look(ref storyWatcher, "storyWatcher");
@@ -206,6 +230,11 @@ namespace Multiplayer.Client
 
             Scribe_Custom.LookULong(ref randState, "randState", 1);
         }
+
+        public int IncreasePlayerCount() => CurrentPlayerCount += 1;
+        // This should never go below 0, this is just defensive programming. Hopefully not needed anymore, but
+        // nevertheless still left.
+        public int DecreasePlayerCount() => CurrentPlayerCount = Math.Max(0, CurrentPlayerCount - 1);
 
         public void FinalizeInit()
         {
@@ -232,7 +261,8 @@ namespace Multiplayer.Client
             Current.Game.currentMapIndex = (sbyte)map.Index;
 
             executingCmdMap = map;
-            TickPatch.currentExecutingCmdIssuedBySelf = cmd.issuedBySelf && !TickPatch.Simulating;
+            TickPatch.currentExecutingCmdIssuedBySelf = cmd.IsIssuedBySelf() && !TickPatch.Simulating;
+            TickPatch.currentExecutingCmdType = cmdType;
 
             PreContext();
             map.PushFaction(cmd.GetFaction());
@@ -298,6 +328,7 @@ namespace Multiplayer.Client
                 PostContext();
 
                 TickPatch.currentExecutingCmdIssuedBySelf = false;
+                TickPatch.currentExecutingCmdType = null;
                 executingCmdMap = null;
 
                 if (!keepTheMap)
@@ -357,6 +388,33 @@ namespace Multiplayer.Client
                         Find.Selector.selected.Add(zone);
                 }
 
+                if (designator is Designator_Plan_Add designatorPlanAdd)
+                {
+                    designatorPlanAdd.colorDef = SyncSerialization.ReadSync<ColorDef>(data);
+                    designator = designatorPlanAdd;
+                }
+
+                if (designator is Designator_Plan_Copy designatorPlanCopy)
+                {
+                    designatorPlanCopy.cells.Clear();
+                    designatorPlanCopy.cells.AddRange(SyncSerialization.ReadSync<List<IntVec3>>(data));
+                    designator = designatorPlanCopy;
+                }
+
+                if (designator is Designator_Plan_CopySelectionPaste pasteDesignator)
+                {
+                    pasteDesignator.indices = SyncSerialization.ReadSync<CellIndices>(data);
+                    pasteDesignator.rotation = SyncSerialization.ReadSync<Rot4>(data);
+
+                    pasteDesignator.grid.Clear();
+                    pasteDesignator.grid.AddRange(SyncSerialization.ReadSync<List<ColorDef>>(data));
+
+                    pasteDesignator.colors.Clear();
+                    pasteDesignator.colors.AddRange(SyncSerialization.ReadSync<HashSet<ColorDef>>(data));
+
+                    designator = pasteDesignator;
+                }
+
                 return true;
             }
 
@@ -396,6 +454,8 @@ namespace Multiplayer.Client
                     designator.DesignateThing(thing);
                     designator.Finalize(true);
                 }
+
+                SyncMethods.TryDirtyCurrentPawnTable(designator);
             }
             finally
             {
@@ -439,5 +499,4 @@ namespace Multiplayer.Client
         MultiCell,
         Thing
     }
-
 }

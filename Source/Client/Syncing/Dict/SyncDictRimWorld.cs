@@ -1,16 +1,19 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Patches;
 using Multiplayer.Common;
 using RimWorld;
 using RimWorld.Planet;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
 using Verse;
 using Verse.AI;
 using Verse.AI.Group;
-using static Multiplayer.Client.SyncSerialization;
 using static Multiplayer.Client.CompSerialization;
+using static Multiplayer.Client.SyncSerialization;
+using static UnityEngine.GraphicsBuffer;
 // ReSharper disable RedundantLambdaParameterType
 
 namespace Multiplayer.Client
@@ -666,6 +669,73 @@ namespace Multiplayer.Client
                     }
                 }
             },
+            {
+                (SyncWorker sync, ref Designator_MoveGravship moveGravship) => {
+                    if (sync.isWriting)
+                        sync.Write(moveGravship.marker.GravshipRotation);
+                    else
+                    {
+                        var rot = sync.Read<Rot4>();
+
+                        var gravController = Find.GravshipController;
+                        var marker = gravController.landingMarker;
+
+                        if (marker != null)
+                            marker.GravshipRotation = rot;
+
+                        moveGravship = gravController.moveDesignator;
+                        moveGravship.deselectedRotation = moveGravship.marker.GravshipRotation;
+                    }
+                }, true, false
+            },
+            {
+                (ByteWriter data, DesignationManager manager) =>
+                {
+                    var isNull = manager?.map == null;
+                    data.WriteBool(isNull);
+                    if (!isNull)
+                        data.MpContext().map = manager.map;
+                },
+                (ByteReader data) =>
+                {
+                    if (data.ReadBool())
+                        return null;
+                    return data.MpContext().map.designationManager;
+                }
+            },
+            {
+                (SyncWorker sync, ref Designation designation) =>
+                {
+                    if (sync.isWriting)
+                    {
+                        sync.Write(designation?.designationManager);
+
+                        if (designation?.designationManager != null)
+                        {
+                            sync.Write(designation.target);
+                            sync.Write(designation.def);
+                        }
+                    }
+                    else
+                    {
+                        var manager = sync.Read<DesignationManager>();
+
+                        if (manager != null)
+                        {
+                            var target = sync.Read<LocalTargetInfo>();
+                            var def = sync.Read<DesignationDef>();
+
+                            // If the target has Thing, read designation by def for it.
+                            if (target.HasThing)
+                                designation = manager.DesignationOn(target.Thing, def);
+                            // If the target doesn't have a Thing then it must have a cell,
+                            // get the designation by def for that specific cell.
+                            else
+                                designation = manager.DesignationAt(target.Cell, def);
+                        }
+                    }
+                }, true // implicit
+            },
             #endregion
 
             #region ThingComps
@@ -776,7 +846,7 @@ namespace Multiplayer.Client
                         }
                     }
 
-                    return ThingsById.thingsById.GetValueSafe(thingId);
+                    return Multiplayer.ThingsById.GetValueSafe(thingId);
                 }, true
             },
             {
@@ -809,6 +879,23 @@ namespace Multiplayer.Client
                             comp = parent.AllComps.Where(c => c.props.compClass == compType).ElementAt(compIndex);
                     }
                 }, true // implicit
+            },
+            {
+                (SyncWorker sync, ref ThingDefCount thingDefCount) =>
+                {
+                    if (sync.isWriting)
+                    {
+                        sync.Write(thingDefCount.ThingDef);
+                        sync.Write(thingDefCount.Count);
+                    }
+                    else
+                    {
+                        var def = sync.Read<ThingDef>();
+                        var count = sync.Read<int>();
+
+                        thingDefCount = new ThingDefCount(def, count);
+                    }
+                }
             },
             #endregion
 
@@ -878,7 +965,8 @@ namespace Multiplayer.Client
                     if (objId == -1)
                         return null;
 
-                    return Find.World.worldObjects.AllWorldObjects.Find(w => w.ID == objId);
+                    return Find.World.worldObjects.AllWorldObjects.Find(w => w.ID == objId) ??
+                           Find.World.pocketMaps.Find(p => p.ID == objId);
                 }, true // Implicit
             },
             {
@@ -933,6 +1021,32 @@ namespace Multiplayer.Client
                 (ByteWriter data, Caravan_ForageTracker tracker) => WriteSync(data, tracker?.caravan),
                 (ByteReader data) => ReadSync<Caravan>(data)?.forage
             },
+            {
+                // TODO: Consider using int16 rather that int32 to minimize network traffic.
+                // Investigate if the tiles/layers are small enough to allow that.
+                (ByteWriter data, PlanetTile tile) =>
+                {
+                    data.WriteInt32(tile.tileId);
+                    data.WriteInt32(tile.layerId);
+                },
+                (ByteReader data) => new PlanetTile(data.ReadInt32(), data.ReadInt32()), true // Implicit
+            },
+            {
+                (ByteWriter data, PlanetLayer workGiver) =>
+                {
+                    int layerId = workGiver?.LayerID ?? -1;
+                    WriteSync(data, workGiver.LayerID);
+                },
+                (ByteReader data) => {
+
+                    var layerId = ReadSync<int>(data);
+
+                    if(layerId == -1)
+                        return null;
+
+                    return Find.WorldGrid.PlanetLayers[layerId];
+                }, true
+            },
             #endregion
 
             #region Game
@@ -954,6 +1068,10 @@ namespace Multiplayer.Client
                         comp = Current.Game.GetComponent(compType);
                     }
                 }, true // implicit
+            },
+            {
+                (ByteWriter _, ResearchManager _) => { },
+                (ByteReader _) => Find.ResearchManager
             },
             #endregion
 
@@ -989,6 +1107,42 @@ namespace Multiplayer.Client
                     if (zoneId == -1)
                         return null;
                     return data.MpContext().map.zoneManager.AllZones.Find(zone => zone.ID == zoneId);
+                }, true
+            },
+            {
+                (ByteWriter data, Room room) => {
+                    if(room == null){
+                        data.WriteInt32(-1);
+                    } else {
+                        data.MpContext().map = room.Map;
+                        data.WriteInt32(room.ID);
+                    }
+                },
+                (ByteReader data) => {
+                    int roomId = data.ReadInt32();
+                    if (roomId == -1)
+                        return null;
+                    return data.MpContext().map.regionGrid.allRooms.Find(r => r.ID == roomId);
+                }, true
+            },
+            {
+                (ByteWriter data, Plan plan) =>
+                {
+                    if (plan == null)
+                    {
+                        data.WriteInt32(-1);
+                    }
+                    else
+                    {
+                        data.MpContext().map = plan.Map;
+                        data.WriteInt32(plan.ID);
+                    }
+                },
+                (ByteReader data) => {
+                    int zoneId = data.ReadInt32();
+                    if (zoneId == -1)
+                        return null;
+                    return data.MpContext().map.planManager.AllPlans.Find(p => p.ID == zoneId);
                 }, true
             },
             #endregion

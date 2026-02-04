@@ -5,6 +5,7 @@ using HarmonyLib;
 using Multiplayer.Client.Comp;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Factions;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
@@ -18,7 +19,6 @@ namespace Multiplayer.Client.AsyncTime;
 public class AsyncWorldTimeComp : IExposable, ITickable
 {
     public static bool tickingWorld;
-    public static bool executingCmdWorld;
     private TimeSpeed timeSpeedInt;
 
     public float TimeToTickThrough { get; set; }
@@ -59,16 +59,23 @@ public class AsyncWorldTimeComp : IExposable, ITickable
     public Queue<ScheduledCommand> Cmds => cmds;
     public Queue<ScheduledCommand> cmds = new();
 
+    public int CurrentPlayerCount { get; private set; }
+    public int VTR => CurrentPlayerCount > 0 ? VTRSync.MinimumVtr : VTRSync.MaximumVtr;
+
     public int TickableId => -1;
 
     public World world;
-    public ulong randState = 2;
+    public ulong randState;
 
     public int worldTicks;
 
     public AsyncWorldTimeComp(World world)
     {
         this.world = world;
+
+        // Use the world's constant rand seed as our initial randState.
+        // Only fill the seed part, leave the iterations out.
+        randState = (uint)world.ConstantRandSeed;
     }
 
     public void ExposeData()
@@ -168,8 +175,8 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         LoggingByteReader data = new LoggingByteReader(cmd.data);
         data.Log.Node($"{cmdType} Global");
 
-        executingCmdWorld = true;
-        TickPatch.currentExecutingCmdIssuedBySelf = cmd.issuedBySelf && !TickPatch.Simulating;
+        TickPatch.currentExecutingCmdIssuedBySelf = cmd.IsIssuedBySelf() && !TickPatch.Simulating;
+        TickPatch.currentExecutingCmdType = cmdType;
 
         PreContext();
         FactionExtensions.PushFaction(null, cmd.GetFaction());
@@ -219,6 +226,27 @@ public class AsyncWorldTimeComp : IExposable, ITickable
                 var canUseDevMode = data.ReadBool();
                 Multiplayer.GameComp.playerData[playerId] = new PlayerData { canUseDevMode = canUseDevMode };
             }
+
+            if (cmdType == CommandType.PlayerCount)
+            {
+                int previousMapId = data.ReadInt32();
+                int newMapId = data.ReadInt32();
+                int mapCount = Find.Maps.Count;
+
+                var prev = -1;
+                if (previousMapId >= 0)
+                    prev = Find.Maps.FirstOrDefault(x => x.uniqueID == previousMapId)?.AsyncTime()?.DecreasePlayerCount() ?? -1;
+                else if (previousMapId == VTRSync.WorldMapId)
+                    prev = Multiplayer.AsyncWorldTime.CurrentPlayerCount -= 1;
+
+                var curr = -1;
+                if (newMapId >= 0)
+                    curr = Find.Maps.FirstOrDefault(x => x.uniqueID == newMapId)?.AsyncTime()?.IncreasePlayerCount() ?? -1;
+                else if (newMapId == VTRSync.WorldMapId)
+                    curr = Multiplayer.AsyncWorldTime.CurrentPlayerCount += 1;
+
+                MpLog.Debug($"[{worldTicks}|{Multiplayer.session.remoteTickUntil}] Player count change: previousMapId={previousMapId} ({prev}), newMapId={newMapId} ({curr}), mapCount={mapCount}");
+            }
         }
         catch (Exception e)
         {
@@ -235,7 +263,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             FactionExtensions.PopFaction();
             PostContext();
             TickPatch.currentExecutingCmdIssuedBySelf = false;
-            executingCmdWorld = false;
+            TickPatch.currentExecutingCmdType = null;
 
             Multiplayer.game.sync.TryAddCommandRandomState(randState);
 
@@ -271,7 +299,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         {
             SetTimeEverywhere(speed);
 
-            if (!cmd.issuedBySelf)
+            if (!cmd.IsIssuedBySelf())
                 lastSpeedChange = Time.realtimeSinceStartup;
         }
 

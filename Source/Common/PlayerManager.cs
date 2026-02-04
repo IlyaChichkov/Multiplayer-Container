@@ -1,7 +1,8 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Net;
+using Multiplayer.Common.Networking.Packet;
 
 namespace Multiplayer.Common
 {
@@ -22,17 +23,9 @@ namespace Multiplayer.Common
             this.server = server;
         }
 
-        public void SendLatencies()
-        {
-            var writer = new ByteWriter();
-            writer.WriteByte((byte)PlayerListAction.Latencies);
-
-            writer.WriteInt32(JoinedPlayers.Count());
-            foreach (var player in JoinedPlayers)
-                player.WriteLatencyUpdate(writer);
-
-            server.SendToPlaying(Packets.Server_PlayerList, writer.ToArray());
-        }
+        public void SendLatencies() =>
+            server.SendToPlaying(
+                ServerPlayerListPacket.Latencies(JoinedPlayers.Select(p => p.LatencyPacket())));
 
         // id can be an IPAddress or CSteamID
         public MpDisconnectReason? OnPreConnect(object id)
@@ -80,6 +73,12 @@ namespace Multiplayer.Common
 
             if (player.hasJoined)
             {
+                // Send PlayerCount command to remove the player from their last known map
+                if (player.currentMapId != -1)
+                {
+                    byte[] playerCountData = ByteWriter.GetBytes(player.currentMapId, -1); // previousMap: player's map, newMap: -1 (disconnected)
+                    server.commands.Send(CommandType.PlayerCount, ScheduledCommand.NoFaction, ScheduledCommand.Global, playerCountData);
+                }
                 // todo check player.IsPlaying?
                 // todo FactionId might throw when called for not fully initialized players
                 // if (Players.All(p => p.FactionId != player.FactionId))
@@ -91,7 +90,7 @@ namespace Multiplayer.Common
                 server.SendNotification("MpPlayerDisconnected", conn.username);
                 server.SendChat($"{conn.username} has left.");
 
-                server.SendToPlaying(Packets.Server_PlayerList, new object[] { (byte)PlayerListAction.Remove, player.id });
+                server.SendToPlaying(ServerPlayerListPacket.Remove(player.id));
 
                 player.ResetTimeVotes();
             }
@@ -145,11 +144,7 @@ namespace Multiplayer.Common
                 player.color = color;
             }
 
-            var writer = new ByteWriter();
-            writer.WriteByte((byte)PlayerListAction.Add);
-            writer.WriteRaw(player.SerializePlayerInfo());
-
-            server.SendToPlaying(Packets.Server_PlayerList, writer.ToArray());
+            server.SendToPlaying(ServerPlayerListPacket.Add(player.PlayerInfoPacket()));
         }
 
         public void SendInitDataCommand(ServerPlayer player)

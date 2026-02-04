@@ -1,11 +1,11 @@
-using HarmonyLib;
-using Multiplayer.Common;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using HarmonyLib;
 using JetBrains.Annotations;
 using Multiplayer.Client.Util;
+using Multiplayer.Common;
 using Verse;
 
 namespace Multiplayer.Client
@@ -180,6 +180,10 @@ namespace Multiplayer.Client
         {
         }
 
+        public MpPostfix(Type type, MethodType methodType, Type[] argTypes = null) : base(type, methodType, argTypes)
+        {
+        }
+
         public MpPostfix(Type parentType, string parentMethod, int lambdaOrdinal) : base(parentType, parentMethod, lambdaOrdinal)
         {
         }
@@ -195,7 +199,7 @@ namespace Multiplayer.Client
         {
         }
 
-        public MpTranspiler(Type type, string method, Type[] argTypes) : base(type, method, argTypes)
+        public MpTranspiler(Type type, string method, Type[] argTypes = null) : base(type, method, argTypes)
         {
         }
 

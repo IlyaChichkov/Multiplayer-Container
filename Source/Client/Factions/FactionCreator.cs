@@ -1,11 +1,14 @@
-﻿using System.Collections.Generic;
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using JetBrains.Annotations;
 using Multiplayer.API;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using RimWorld.Planet;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Client.Factions;
@@ -14,6 +17,7 @@ public static class FactionCreator
 {
     private static Dictionary<int, List<Pawn>> pawnStore = new();
     public static bool generatingMap;
+    public const string preventSpecialCalculationPathInGenTicksTicksAbs = "dummy";
 
     public static void ClearData()
     {
@@ -27,34 +31,31 @@ public static class FactionCreator
     }
 
     [SyncMethod]
-    public static void CreateFaction(
-        int playerId, string factionName, int tile,
-        [CanBeNull] ScenarioDef scenarioDef, ChooseIdeoInfo chooseIdeoInfo,
-        bool generateMap
-    )
+    public static void CreateFaction(int playerId, FactionCreationData creationData)
     {
-        var self = TickPatch.currentExecutingCmdIssuedBySelf;
+        var executingOnlyOnIssuer = TickPatch.currentExecutingCmdIssuedBySelf;
 
         LongEventHandler.QueueLongEvent(() =>
         {
-            PrepareGameInitData(playerId);
-
-            var scenario = scenarioDef?.scenario ?? Current.Game.Scenario;
-            var newFaction = NewFactionWithIdeo(
-                factionName,
-                scenario.playerFaction.factionDef,
-                chooseIdeoInfo
-            );
-
+            var scenario = creationData.scenarioDef?.scenario ?? Current.Game.Scenario;
             Map newMap = null;
 
-            if (generateMap)
+            PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
+
+            var newFaction = NewFactionWithIdeo(
+                creationData.factionName,
+                creationData.factionColor,
+                scenario.playerFaction.factionDef,
+                creationData.chooseIdeoInfo
+            );
+
+            if (creationData.generateMap)
                 using (MpScope.PushFaction(newFaction))
                 {
                     foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
                         pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
 
-                    newMap = GenerateNewMap(tile, scenario);
+                    newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero);
                 }
 
             foreach (Map map in Find.Maps)
@@ -62,88 +63,155 @@ public static class FactionCreator
                     map.attackTargetsCache.Notify_FactionHostilityChanged(f, newFaction);
 
             using (MpScope.PushFaction(newFaction))
-                InitNewGame();
+                InitNewGame(scenario);
 
-            if (self)
+            if (executingOnlyOnIssuer)
             {
+                ClearPortraitCacheFromPawnConfigPage();
+
                 Current.Game.CurrentMap = newMap;
 
                 Multiplayer.game.ChangeRealPlayerFaction(newFaction);
 
+                InitLocalVisuals(scenario, newMap);
+
                 // todo setting faction of self
-                Multiplayer.Client.Send(
-                    Packets.Client_SetFaction,
-                    Multiplayer.session.playerId,
-                    newFaction.loadID
-                );
+                Multiplayer.Client.Send(new ClientSetFactionPacket(Multiplayer.session.playerId, newFaction.loadID));
             }
         }, "GeneratingMap", doAsynchronously: true, GameAndMapInitExceptionHandlers.ErrorWhileGeneratingMap);
     }
 
-    private static Map GenerateNewMap(int tile, Scenario scenario)
+    private static void ClearPortraitCacheFromPawnConfigPage()
+    {
+        PortraitsCache.Clear();
+    }
+
+    private static void InitLocalVisuals(Scenario scenario, Map generatedMap)
+    {
+        // TODO #587: There may be other logical ScenParts (e.g., ScenPart_StartingResearch) that
+        // need to be executed by all players in the game.
+        var onlyVisualScenParts = new HashSet<Type>() { typeof(ScenPart_GameStartDialog) };
+
+        PostGameStart(scenario, onlyVisualScenParts);
+
+        CameraJumper.TryJump(MapGenerator.playerStartSpotInt, generatedMap);
+    }
+
+    private static Map GenerateNewMap(PlanetTile tile, Scenario scenario, bool setupNextMapFromTickZero)
     {
         // This has to be null, otherwise, during map generation, Faction.OfPlayer returns it which breaks FactionContext
         Find.GameInitData.playerFaction = null;
         Find.GameInitData.PrepForMapGen();
 
-        var mapParent = (Settlement)WorldObjectMaker.MakeWorldObject(WorldObjectDefOf.Settlement);
-        mapParent.Tile = tile;
-        mapParent.SetFaction(Faction.OfPlayer);
-        Find.WorldObjects.Add(mapParent);
+        // ScenPart_PlayerFaction --> PreMapGenerate
 
-        var prevScenario = Find.Scenario;
+        Settlement settlement = (Settlement)WorldObjectMaker.MakeWorldObject(WorldObjectDefOf.Settlement);
+        settlement.Tile = tile;
+        settlement.SetFaction(Faction.OfPlayer);
+        Find.WorldObjects.Add(settlement);
+
+        // ^^^^ Duplicate Code here ^^^^
+        Scenario prevScenario = Find.Scenario;
+        PlanetTile prevStartingTile = Find.GameInfo.startingTile;
+
         Current.Game.Scenario = scenario;
+        Find.GameInfo.startingTile = tile;
+        Find.GameInitData.startingTile = tile;
+
+        MapSetup.SetupNextMapFromTickZero = setupNextMapFromTickZero;
+
         generatingMap = true;
 
         try
         {
-            return GetOrGenerateMapUtility.GetOrGenerateMap(
+            Map map = GetOrGenerateMapUtility.GetOrGenerateMap(
                 tile,
                 new IntVec3(250, 1, 250),
                 null
             );
+
+            return map;
         }
         finally
         {
             generatingMap = false;
             Current.Game.Scenario = prevScenario;
+            Find.GameInfo.startingTile = prevStartingTile;
+            Find.GameInitData.startingTile = prevStartingTile;
         }
     }
 
-    private static void InitNewGame()
+    private static void InitNewGame(Scenario scenario)
     {
         PawnUtility.GiveAllStartingPlayerPawnsThought(ThoughtDefOf.NewColonyOptimism);
+
         ResearchUtility.ApplyPlayerStartingResearch();
+
+        // TODO #587: There may be other only visual ScenParts (e.g., ScenPart_GameStartDialog) that only need to
+        // be executed by the local client (the issuer/creator of the new faction).
+        PostGameStart(scenario, new HashSet<Type>() { typeof(ScenPart_StartingResearch) });
+
+        // Initialize anomaly. Since the Anomaly comp is currently shared by all players,
+        // we need to ensure that any new factions have access to anomaly research if
+        // anomaly content was started.
+        Find.ResearchManager.Notify_MonolithLevelChanged(Find.Anomaly.Level);
     }
 
-    private static void PrepareGameInitData(int sessionId)
+    private static void PostGameStart(Scenario scenario, IEnumerable<Type> scenPartTypesToInvoke)
     {
-        Current.Game.InitData = new GameInitData
+        foreach (ScenPart part in scenario.AllParts)
         {
-            startingPawnCount = 3,
-            gameToLoad = "dummy" // Prevent special calculation path in GenTicks.TicksAbs
-        };
+            if (scenPartTypesToInvoke.Contains(part.GetType()))
+            {
+                part.PostGameStart();
+            }
+        }
+    }
+
+    private static void PrepareGameInitData(int sessionId, Scenario scenario, bool self, List<ThingDefCount> startingPossessions)
+    {
+        if (!self)
+        {
+            Current.Game.InitData = new GameInitData()
+            {
+                startingPawnCount = GetStartingPawnsCountForScenario(scenario),
+                gameToLoad = preventSpecialCalculationPathInGenTicksTicksAbs
+            };
+        }
 
         if (pawnStore.TryGetValue(sessionId, out var pawns))
         {
-            Current.Game.InitData.startingAndOptionalPawns = pawns;
-            Current.Game.InitData.startingPossessions = new Dictionary<Pawn, List<ThingDefCount>>();
-            foreach (var p in pawns)
-                Current.Game.InitData.startingPossessions[p] = new List<ThingDefCount>();
+            Pawn firstPawn = pawns.First();
+
+            GameInitData gameInitData = Current.Game.InitData;
+            gameInitData.startingAndOptionalPawns = pawns;
+            gameInitData.startingPossessions = new Dictionary<Pawn, List<ThingDefCount>>();
+
+            foreach (var pawn in pawns)
+            {
+                gameInitData.startingPossessions[pawn] = new List<ThingDefCount>();
+            }
+
+            foreach (var possesion in startingPossessions)
+            {
+                gameInitData.startingPossessions[firstPawn].Add(possesion);
+            }
 
             pawnStore.Remove(sessionId);
         }
     }
 
-    private static Faction NewFactionWithIdeo(string name, FactionDef def, ChooseIdeoInfo chooseIdeoInfo)
+    private static Faction NewFactionWithIdeo(string name, Color color, FactionDef def, IdeologyData chooseIdeoInfo)
     {
         var faction = new Faction
         {
             loadID = Find.UniqueIDsManager.GetNextFactionID(),
             def = def,
             Name = name,
-            hidden = true
+            color = color,
+            hidden = true,
         };
+
         faction.ideos = new FactionIdeosTracker(faction);
 
         if (!ModsConfig.IdeologyActive || Find.IdeoManager.classicMode || chooseIdeoInfo.SelectedIdeo == null)
@@ -177,7 +245,7 @@ public static class FactionCreator
         return faction;
     }
 
-    private static Ideo GenerateIdeo(ChooseIdeoInfo chooseIdeoInfo)
+    private static Ideo GenerateIdeo(IdeologyData chooseIdeoInfo)
     {
         List<MemeDef> list = chooseIdeoInfo.SelectedIdeo.memes.ToList();
 
@@ -191,4 +259,31 @@ public static class FactionCreator
 
         return ideo;
     }
+
+    public static int GetStartingPawnsCountForScenario(Scenario scenario)
+    {
+        foreach (ScenPart part in scenario.AllParts)
+        {
+            if (part is ScenPart_ConfigPage_ConfigureStartingPawnsBase startingPawnsConfig)
+            {
+                return startingPawnsConfig.TotalPawnCount;
+            }
+        }
+
+        MpLog.Error("No starting pawns config found to access startingPawnCount");
+
+        return 0;
+    }
 }
+public record FactionCreationData : ISyncSimple
+{
+    public string factionName;
+    public PlanetTile startingTile;
+    public Color factionColor;
+    [CanBeNull] public ScenarioDef scenarioDef;
+    public IdeologyData chooseIdeoInfo;
+    public bool generateMap;
+    public List<ThingDefCount> startingPossessions;
+    public bool setupNextMapFromTickZero;
+}
+

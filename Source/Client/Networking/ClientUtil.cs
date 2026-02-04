@@ -1,12 +1,15 @@
-using LiteNetLib;
 using Multiplayer.Common;
 using Steamworks;
-using System;
 using Verse;
 using Multiplayer.Client.Networking;
 
 namespace Multiplayer.Client
 {
+    public interface ITickableConnection
+    {
+        public void Tick();
+    }
+
     public static class ClientUtil
     {
         public static void TryConnectWithWindow(string address, int port, bool returnToServerBrowser = true)
@@ -19,18 +22,10 @@ namespace Multiplayer.Client
                 port = port
             };
 
-            NetManager netClient = new NetManager(new MpClientNetListener())
-            {
-                EnableStatistics = true,
-                IPv6Enabled = MpUtil.SupportsIPv6() ? IPv6Mode.SeparateSocket : IPv6Mode.Disabled
-            };
-
-            netClient.Start();
-            netClient.ReconnectDelay = 300;
-            netClient.MaxConnectAttempts = 8;
-
-            Multiplayer.session.netClient = netClient;
-            netClient.Connect(address, port, "");
+            var conn = ClientLiteNetConnection.Connect(address, port);
+            conn.username = Multiplayer.username;
+            Multiplayer.session.client = conn;
+            Multiplayer.session.ReapplyPrefs();
         }
 
         public static void TrySteamConnectWithWindow(CSteamID user, bool returnToServerBrowser = true)
@@ -48,23 +43,5 @@ namespace Multiplayer.Client
             Multiplayer.session.ReapplyPrefs();
             Multiplayer.Client.ChangeState(ConnectionStateEnum.ClientSteam);
         }
-
-        public static void HandleReceive(ByteReader data, bool reliable)
-        {
-            try
-            {
-                Multiplayer.Client.HandleReceiveRaw(data, reliable);
-            }
-            catch (Exception e)
-            {
-                Log.Error($"Exception handling packet by {Multiplayer.Client}: {e}");
-
-                Multiplayer.session.disconnectInfo.titleTranslated = "MpPacketErrorLocal".Translate();
-
-                ConnectionStatusListeners.TryNotifyAll_Disconnected();
-                Multiplayer.StopMultiplayer();
-            }
-        }
     }
-
 }
